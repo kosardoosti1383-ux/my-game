@@ -1,0 +1,387 @@
+<!doctype html>
+<html lang="fa">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Dark Street — Pixel Runner (v2)</title>
+<style>
+:root{--bg:#071018;--panel:#0b1220;--text:#e8eef6;--accent:#ffd166}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;font-family: "Courier New", monospace, Arial;background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
+#container{min-height:100%;display:flex;align-items:center;justify-content:center;padding:20px}
+#gameWrap{background:linear-gradient(180deg,#06101a,#09121a);padding:12px;border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,0.7);width:640px}
+.canvasHolder{position:relative;width:600px;margin:0 auto}
+canvas{display:block;background:transparent;border-radius:6px;width:600px;height:150px}
+.uiTop{display:flex;justify-content:space-between;align-items:center;padding:8px 8px;color:#bfc9d6;font-size:13px}
+.button{background:#0f1720;padding:8px 10px;border-radius:6px;border:1px solid #26323b;color:var(--text);cursor:pointer}
+.counter{position:absolute;left:14px;top:10px;background:rgba(0,0,0,0.45);padding:6px 8px;border-radius:6px;font-size:13px;border:1px solid rgba(255,255,255,0.02)}
+.hudRight{display:flex;gap:8px;align-items:center}
+.pixelText{font-family:monospace;font-size:12px;letter-spacing:1px}
+#message{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(2,6,12,0.85);padding:12px 14px;border-radius:8px;display:none;border:1px solid rgba(255,255,255,0.04)}
+.smallBtn{background:#0b1220;border:1px solid #233; padding:6px 8px;border-radius:6px;cursor:pointer;color:var(--text);font-size:12px}
+audio{display:none}
+/* pixel-ish score box */
+.scoreBox{position:absolute;right:14px;top:10px;background:rgba(0,0,0,0.45);padding:6px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.02);font-family:monospace}
+</style>
+</head>
+<body>
+<div id="container">
+  <div id="gameWrap">
+    <div class="uiTop">
+      <div class="pixelText">Dark Street — Pixel Runner</div>
+      <div class="hudRight">
+        <div class="pixelText">High: <span id="high">0</span></div>
+        <button id="mute" class="smallBtn">Mute</button>
+      </div>
+    </div>
+
+    <div class="canvasHolder" style="width:600px;height:150px">
+      <canvas id="game" width="600" height="150"></canvas>
+      <div id="counter" class="counter">Items: 0</div>
+      <div id="scoreBox" class="scoreBox">Score: 0</div>
+      <div id="message"></div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;padding:8px 0;color:#9fb0c6;font-size:13px">
+      <div>Arrow ← → : Move — ↑ : Jump</div>
+      <div><button id="restart" class="button">Restart</button></div>
+    </div>
+  </div>
+</div>
+
+<!-- audio elements kept for browsers that block programmatic Audio creation -->
+<audio id="a_collect" src="2/ایتم تشویقی.mp3"></audio>
+<audio id="a_gameover" src="2/باختن.mp3"></audio>
+<audio id="a_thunder1" src="2/رعد و برق 1.mp3"></audio>
+<audio id="a_thunder2" src="2/رعد و برق 2.mp3"></audio>
+<audio id="a_jump" src="2/پرش.MP3"></audio>
+<audio id="a_music" src="2/موزیک بک گراند.mp3" loop></audio>
+
+<script>
+// --- Asset list ---
+const ASSETS = {
+  bg1: '3/پس زمینه 1.png',
+  bg2: '3/پس زمینه 2.png',
+  bg3: '3/پس زمینه 3.png',
+  hole: '3/گودال.png',
+  rail: '3/مانع.png',
+  lightning: '3/رعد و برق.png',
+  item_choc: '5/شکلات.png',
+  item_pas: '5/پاسدیل.png',
+  item_lav: '5/لواشک.png',
+  char_rwalk: '1/right walk.gif',
+  char_lwalk: '1/left walk.gif',
+  char_rjump: '1/right jump.gif',
+  char_ljump: '1/left jump (1).gif',
+  angel: '4/وایسادن به راست.gif'
+};
+
+// audio helpers
+const audio = {
+  collect: document.getElementById('a_collect'),
+  gameover: document.getElementById('a_gameover'),
+  thunder1: document.getElementById('a_thunder1'),
+  thunder2: document.getElementById('a_thunder2'),
+  jump: document.getElementById('a_jump'),
+  music: document.getElementById('a_music')
+};
+let soundEnabled = true;
+
+// try autoplay music (may be blocked until user interaction)
+audio.music.volume = 0.22;
+audio.music.play().catch(()=>{});
+
+// setup canvas
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+let dpr = window.devicePixelRatio || 1;
+function resize(){ canvas.style.width = W+'px'; canvas.style.height = H+'px'; canvas.width = Math.round(W*dpr); canvas.height = Math.round(H*dpr); ctx.setTransform(dpr,0,0,dpr,0,0); }
+resize(); window.addEventListener('resize', ()=>{ dpr = window.devicePixelRatio||1; resize(); });
+
+// load images
+const IMG = {};
+for(const k in ASSETS){ IMG[k] = new Image(); IMG[k].src = ASSETS[k]; }
+
+// game state
+let keys = {};
+let player = {x:80,y:H-52,w:28,h:44,vx:0,vy:0,onGround:true,facing:'right'};
+let scrollX = 0, baseSpeed = 1.9;
+let platforms = [], holes = [], obstacles = [], items = [], particles = [];
+let angel = {x:2200,y:H-90,w:40,h:60};
+let collected = {choc:0,pas:0,lav:0};
+let score = 0, high = parseInt(localStorage.getItem('ds_high')||'0',10);
+let gameOver = false, reached = false;
+let lightningCooldown = 0;
+document.getElementById('high').textContent = high;
+
+// rain particle system (simple)
+function spawnRain(n=12){ for(let i=0;i<n;i++){ particles.push({x: Math.random()*W, y: Math.random()*-100, vy: 2+Math.random()*2, len: 6+Math.random()*6, alpha: 0.12+Math.random()*0.18}); } }
+spawnRain(60);
+
+// build level
+function buildLevel(){
+  platforms = []; holes = []; obstacles = [];
+  let x = 300;
+  while(x < 2400){
+    if(Math.random() < 0.12){
+      holes.push({x, w: 50 + Math.random()*60});
+      x += 120 + Math.random()*80;
+    } else {
+      if(Math.random() < 0.18){
+        const pw = 80 + Math.random()*120;
+        platforms.push({x, y: H-62, w: pw, h: 10});
+      }
+      x += 120 + Math.random()*100;
+    }
+    if(Math.random() < 0.25){
+      obstacles.push({x: x-40, y:H-60});
+    }
+  }
+  angel.x = x + 150;
+}
+buildLevel();
+
+// input handlers
+window.addEventListener('keydown', e=>{ keys[e.code]=true; if(e.code==='KeyM'){ toggleMute(); } if(e.code==='Space' || e.code==='ArrowUp'){ e.preventDefault(); } });
+window.addEventListener('keyup', e=>{ keys[e.code]=false; });
+canvas.addEventListener('touchstart', e=>{ e.preventDefault(); if(!gameOver) doJump(); else restart(); });
+
+function doJump(){
+  if(player.onGround && !gameOver){ player.vy = -12; player.onGround = false; if(soundEnabled){ audio.jump.currentTime=0; audio.jump.play().catch(()=>{}); } }
+}
+
+// improved physics: acceleration, deceleration, variable jump height
+const ACC = 0.18, FRICTION = 0.9, MAXS = 3.3;
+
+// spawn falling items (from sky)
+function spawnItem(){
+  const r = Math.random();
+  let type='pas'; if(r>0.78) type='choc'; if(r>0.95) type='lav';
+  const x = scrollX + Math.random()*(W*1.4) + 40;
+  const y = -10 - Math.random()*60;
+  items.push({x,y,type,vy: 0.25 + Math.random()*0.6});
+}
+
+// check overlaps
+function overlap(a,b){ return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y; }
+
+// main loop
+let last = performance.now();
+function loop(ts){
+  const dt = Math.min(40, ts-last); last = ts;
+  if(!gameOver && !reached) update(dt/16);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+// update function
+function update(dt){
+  // lightning logic
+  lightningCooldown -= dt;
+  if(lightningCooldown <= 0){
+    if(Math.random() < 0.03){
+      lightningCooldown = 40 + Math.random()*160;
+      if(soundEnabled){ if(Math.random()<0.5){ audio.thunder1.currentTime=0; audio.thunder1.play().catch(()=>{}); } else { audio.thunder2.currentTime=0; audio.thunder2.play().catch(()=>{}); } }
+      // make a subtle flash particle
+      particles.push({x: W*0.6, y: 10, vy:0, len:120, alpha:0.7, flash:true, ttl:6});
+    } else lightningCooldown = 12;
+  }
+  // input accel
+  const left = keys['ArrowLeft'], right = keys['ArrowRight'], up = keys['ArrowUp'];
+  if(left){ player.vx = Math.max(player.vx - ACC*dt, -MAXS); player.facing='left'; }
+  else if(right){ player.vx = Math.min(player.vx + ACC*dt, MAXS); player.facing='right'; }
+  else { player.vx *= (FRICTION**dt); if(Math.abs(player.vx) < 0.05) player.vx = 0; }
+
+  // variable jump: if holding up while going up, reduce gravity slightly
+  if(!player.onGround && up && player.vy < 0){
+    player.vy += 0.6 * dt * 0.6;
+  } else {
+    player.vy += 0.9 * dt;
+  }
+  // apply movement
+  player.x += player.vx * dt * 2.2;
+  player.y += player.vy * dt * 2.2;
+
+  // ground collision
+  const ground = H - 10 - player.h;
+  if(player.y >= ground){ player.y = ground; player.vy = 0; player.onGround = true; }
+
+  // platform collision (guardrail)
+  player.onGround = false;
+  for(const p of platforms){
+    const wx = p.x - scrollX;
+    const plat = {x:wx, y:p.y, w:p.w, h:p.h};
+    const pr = {x:player.x, y:player.y, w:player.w, h:player.h};
+    if(overlap(pr, plat) && player.vy >= 0 && (player.y + player.h - p.y) < 20){
+      player.y = p.y - player.h; player.vy = 0; player.onGround = true;
+    }
+  }
+
+  // holes death check
+  function platformUnder(){ for(const p of platforms){ const wx=p.x-scrollX; if(player.x + player.w > wx && player.x < wx + p.w){ if(Math.abs((p.y - player.h) - player.y) < 6) return true; } } return false; }
+  for(const h of holes){
+    const wx = h.x - scrollX;
+    if(player.x + player.w/2 > wx && player.x + player.w/2 < wx + h.w){
+      if(player.y + player.h > H - 6 && !platformUnder()){
+        gameOver = true; if(soundEnabled){ audio.gameover.currentTime=0; audio.gameover.play().catch(()=>{}); } saveHigh(); break;
+      }
+    }
+  }
+
+  // scroll world if player near center and pressing right
+  if(player.x > W*0.46 && right){ const mv = 2.2 * dt; scrollX += mv * baseSpeed; }
+  else if(player.x < W*0.3 && left && scrollX > 0){ const mv = 2.2 * dt; scrollX = Math.max(0, scrollX - mv*baseSpeed); }
+
+  // spawn items slowly
+  if(Math.random() < 0.016) spawnItem();
+
+  // update items fall and collect
+  for(let i=items.length-1;i>=0;i--){
+    const it = items[i]; it.y += it.vy * dt * 2.6;
+    const wx = it.x - scrollX;
+    if(it.y > H + 40) items.splice(i,1);
+    const pr = {x:player.x, y:player.y, w:player.w, h:player.h};
+    const itRect = {x:wx-8, y:it.y, w:16, h:16};
+    if(overlap(pr, itRect)){
+      if(it.type==='choc'){ collected.choc++; score += 2; }
+      else if(it.type==='pas'){ collected.pas++; score += 1; }
+      else if(it.type==='lav'){ collected.lav++; score += 4; }
+      if(soundEnabled){ audio.collect.currentTime=0; audio.collect.play().catch(()=>{}); }
+      items.splice(i,1); updateUI();
+    }
+  }
+
+  // update rain particles
+  for(let i=particles.length-1;i>=0;i--){
+    const p = particles[i];
+    if(p.flash){
+      p.ttl -= dt;
+      if(p.ttl <= 0) particles.splice(i,1);
+      continue;
+    }
+    p.y += p.vy * dt;
+    if(p.y > H + 20){ particles.splice(i,1); particles.push({x: Math.random()*W, y: Math.random()*-80, vy: 2+Math.random()*2, len: 6+Math.random()*6, alpha: 0.12+Math.random()*0.18}); }
+  }
+
+  // check reach angel
+  if(scrollX + player.x > angel.x - 20 && !reached){
+    reached = true;
+    showAngelMessage();
+  }
+
+  // update score high
+  if(score > high){ high = score; document.getElementById('high').textContent = high; localStorage.setItem('ds_high', high); }
+}
+
+// --- UI helpers ---
+function updateUI(){ document.getElementById('counter').textContent = 'Items: ' + (collected.choc*2 + collected.pas + collected.lav*4); document.getElementById('scoreBox').textContent = 'Score: ' + score; }
+updateUI();
+
+function saveHigh(){ const cur = parseInt(localStorage.getItem('ds_high')||'0',10); if(score > cur) localStorage.setItem('ds_high', String(score)); }
+
+function showAngelMessage(){
+  const box = document.getElementById('message');
+  box.style.display='block';
+  box.innerHTML = '<div style="font-family:monospace;font-weight:700;font-size:15px">Thank you! You made me so happy 💖</div>'
+    + '<div style="font-size:12px;margin-top:6px">Collected: '+collected.choc+' chocolates, '+collected.pas+' pastils, '+collected.lav+' lavashks</div>'
+    + '<div style="margin-top:10px"><button id="toGate" class="smallBtn">Go to Gate</button></div>';
+  document.getElementById('toGate').addEventListener('click', ()=>{ enterGate(); });
+  // pause music slightly
+  if(soundEnabled){ audio.music.pause(); }
+}
+
+function enterGate(){
+  const box = document.getElementById('message');
+  box.innerHTML = '<div style="font-size:16px">Entering the gate…</div>';
+  // create bright flash and then fade
+  let alpha = 0;
+  const t0 = performance.now();
+  const iv = setInterval(()=>{
+    alpha += 0.06;
+    ctx.fillStyle = 'rgba(255,255,255,'+alpha+')'; ctx.fillRect(0,0,W,H);
+    if(alpha > 1.0){ clearInterval(iv); box.innerHTML = '<div style="font-size:18px">You reached heaven ✨</div><div style="margin-top:8px"><button id="restart2" class="smallBtn">Restart</button></div>'; document.getElementById('restart2').addEventListener('click', restart); }
+  }, 80);
+}
+
+// draw function
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  // parallax backgrounds
+  drawLayer(IMG.bg1, -scrollX*0.18, 0);
+  drawLayer(IMG.bg2, -scrollX*0.36, 6);
+  drawLayer(IMG.bg3, -scrollX*0.72, 16);
+
+  // ground
+  ctx.fillStyle = '#0a0a0a'; ctx.fillRect(0,H-10,W,10);
+
+  // holes
+  for(const h of holes){
+    const wx = h.x - scrollX; if(wx + h.w < -80 || wx > W+80) continue; ctx.drawImage(IMG.hole, wx, H-26, h.w, 26);
+  }
+  // platforms (rail)
+  for(const p of platforms){
+    const wx = p.x - scrollX; if(wx + p.w < -80 || wx > W+80) continue; ctx.drawImage(IMG.rail, wx, p.y, p.w, p.h+6);
+  }
+
+  // decorative obstacles
+  for(const ob of obstacles){ const wx = ob.x - scrollX; if(wx + 40 < -80 || wx > W+80) continue; ctx.drawImage(IMG.rail, wx+10, H-56, 28, 28); }
+
+  // items falling
+  for(const it of items){
+    const wx = it.x - scrollX; if(wx < -40 || wx > W+40) continue;
+    const img = it.type==='choc' ? IMG.item_choc : (it.type==='lav' ? IMG.item_lav : IMG.item_pas);
+    ctx.drawImage(img, wx-8, it.y, 16, 16);
+  }
+
+  // angel
+  const ax = angel.x - scrollX; if(ax > -100 && ax < W+100) ctx.drawImage(IMG.angel, ax-12, angel.y, angel.w, angel.h);
+
+  // rain particles
+  for(const p of particles){
+    if(p.flash){ ctx.fillStyle = 'rgba(255,255,255,'+p.alpha+')'; ctx.fillRect(0,0,W,H); continue; }
+    ctx.beginPath(); ctx.strokeStyle = 'rgba(170,200,230,'+p.alpha+')'; ctx.lineWidth = 1; ctx.moveTo(p.x, p.y); ctx.lineTo(p.x, p.y + p.len); ctx.stroke();
+  }
+
+  // player sprite
+  let sprite = IMG.char_rwalk; if(player.facing==='left') sprite = IMG.char_lwalk;
+  if(!player.onGround) sprite = player.facing==='right' ? IMG.char_rjump : IMG.char_ljump;
+  ctx.drawImage(sprite, player.x-6, player.y, player.w+12, player.h+8);
+
+  // lightning flash overlay when active (we use particles with flash flag)
+  // UI overlays handled by DOM (counter, message)
+  // update DOM score
+  document.getElementById('scoreBox').textContent = 'Score: ' + score;
+}
+
+// helper draw tiled
+function drawLayer(img, offsetX, yOffset){
+  if(!img.complete) return;
+  const drawW = W;
+  const start = Math.floor(offsetX % drawW);
+  for(let nx = -drawW; nx < W + drawW; nx += drawW){
+    ctx.drawImage(img, nx + start, yOffset, drawW, H - 30 - yOffset);
+  }
+}
+
+// mute toggle
+document.getElementById('mute').addEventListener('click', toggleMute);
+function toggleMute(){ soundEnabled = !soundEnabled; if(soundEnabled){ audio.music.play().catch(()=>{}); document.getElementById('mute').textContent='Mute'; } else { audio.music.pause(); document.getElementById('mute').textContent='Unmute'; } }
+
+// restart
+document.getElementById('restart').addEventListener('click', restart);
+function restart(){
+  player.x = 80; player.y = H-52; player.vx=0; player.vy=0; player.onGround=true; scrollX=0; items=[]; collected={choc:0,pas:0,lav:0}; score=0; gameOver=false; reached=false; buildLevel(); updateUI(); document.getElementById('message').style.display='none'; if(soundEnabled) audio.music.play().catch(()=>{});
+}
+
+// initial UI
+updateUI();
+
+// small touch: allow holding ArrowUp to control jump height (handled in update)
+// save high on unload
+window.addEventListener('beforeunload', ()=>{ saveHigh(); });
+
+</script>
+</body>
+</html>
